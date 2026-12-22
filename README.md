@@ -4,7 +4,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Android%208.0%2B%20(API%2026)-green.svg)]()
 [![JDK](https://img.shields.io/badge/JDK-17-orange.svg)]()
 
-**QRIStener** (sebelumnya *YanNotTamm-Listener*) adalah aplikasi Android ringan berbasis `NotificationListenerService` yang membaca notifikasi pembayaran QRIS masuk (seperti **Gojek Merchant / GoBiz**, **DANA Bisnis**, **Shopee Partner**, atau aplikasi merchant lainnya) dan meneruskannya ke backend aplikasi Anda melalui webhook HTTP agar pembayaran dapat diverifikasi otomatis (**Auto-Accept QRIS**).
+**QRIStener** adalah aplikasi Android ringan berbasis `NotificationListenerService` yang membaca notifikasi pembayaran QRIS masuk (seperti **Gojek Merchant / GoBiz**, **DANA Bisnis**, **Shopee Partner**, atau aplikasi merchant lainnya) dan meneruskannya ke backend aplikasi Anda melalui webhook HTTP agar pembayaran dapat diverifikasi otomatis (**Auto-Accept QRIS**).
 
 > **Catatan:** QRIStener **bukan** alat steganografi QR code. Proyek ini berfokus pada otomasi pembacaan notifikasi di perangkat sendiri ke server pribadi Anda.
 
