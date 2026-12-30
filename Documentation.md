@@ -1,4 +1,4 @@
-# Dokumentasi Teknis — QRIStener (v1.1.0)
+# Dokumentasi Teknis — QRIStener (v1.1.1)
 
 Dokumentasi ini melengkapi [README.md](./README.md) untuk integrasi backend, verifikasi keamanan webhook (HMAC + Secret), format respons JSON, strategi pencocokan nominal unik, serta dukungan **Android 5.0 (API 21) – Android 15 (API 35)**.
 
@@ -31,10 +31,11 @@ Aplikasi Merchant (GoBiz / DANA Bisnis / Shopee Partner)
 QRIStener (NotificationListenerService)
   ├─ Cek izin, status aktif, dan whitelist package
   ├─ Abaikan FLAG_GROUP_SUMMARY, isOngoing, teks kosong
+  ├─ Ekstraksi baris grup (`EXTRA_TEXT_LINES` DANA `+2`) secara independen
   ├─ Filter ketat (tolak refund/batal/gagal/pencairan/promo/OTP)
   ├─ Ekstraksi nominal akurat (prioritas Rp/IDR, abaikan saldo/MDR/Ref ID)
-  ├─ Bangun event_hash (SHA-256 + time bucket 60 detik) + dedup lokal (50 hash)
-  └─ Antrekan ke WorkManager (NetworkType.CONNECTED + exponential backoff)
+  ├─ Bangun event_hash (SHA-256 kanonis + time bucket 60 detik) + dedup lokal (50 hash)
+  └─ Kirim HTTP POST langsung instan (ala Tasker) -> fallback WorkManager jika 429/5xx/IOException
       │
       ▼  HTTPS POST + X-Listener-Secret + X-Listener-Timestamp + X-Listener-Signature
 Backend Server (`POST /api/listener/payment-notification`)
@@ -184,7 +185,7 @@ Aplikasi menampilkan nilai `payment_verify_mode` pada banner hasil *Test Koneksi
 
 ## 6. Konfigurasi Multi-Package Merchant
 
-Atur di UI aplikasi (dipisahkan koma). Default: `com.gojek.resto,com.gojek.gobiz`.
+Atur di UI aplikasi (dipisahkan koma). Default: `com.gojek.resto,com.gojek.gobiz,com.gojek.gopaymerchant,id.dana`.
 Untuk memeriksa package name aplikasi merchant di perangkat:
 ```bash
 adb shell pm list packages | grep -iE "gojek|dana|shopee|merchant|qris"
@@ -226,6 +227,11 @@ curl -X POST https://domain-anda.com/api/listener/payment-notification \
 1. Pastikan **Izin Akses Notifikasi** berstatus **AKTIF** dan **Koneksi Service** berstatus **TERHUBUNG**.
 2. Pada **Android 13–15 (sideload APK)**, buka **Info Aplikasi → titik tiga → Allow restricted settings** sebelum mengaktifkan Notification Access.
 3. Jika aplikasi merchant menampilkan nominal tanpa kata kunci pembayaran (mis. format kustom), nonaktifkan sementara **Filter Ketat Pembayaran Masuk** sambil memantau log.
+
+### Service stuck `TERPUTUS` di Huawei EMUI / Android lama
+- Tekan tombol **Sambung Ulang Service** di QRIStener (menjalankan force-rebind komponen ala Tasker).
+- Pada **Huawei EMUI**: buka **Pengaturan → Baterai → Peluncuran aplikasi (*App launch*) → QRIStener**, matikan *Kelola secara otomatis*, lalu aktifkan *Luncurkan otomatis*, *Luncurkan sekunder*, dan *Jalankan di latar belakang*.
+- Gunakan tombol **Scan Notif Aktif** untuk memverifikasi notifikasi yang sudah ada di status bar terbaca dan terkirim.
 
 ### Service berhenti di HP Android lama / MIUI / HyperOS / ColorOS
 - Matikan **Battery Optimization** (*Tidak dibatasi*) melalui tombol **Atur Baterai** (Android 6.0+).

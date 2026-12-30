@@ -6,28 +6,22 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
-import androidx.work.BackoffPolicy
-import androidx.work.Constraints
-import androidx.work.Data
-import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 class GoBizNotificationListenerService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        ListenerState.attachService(this)
         ListenerState.setConnected(true)
         appendLog("Service listener terhubung")
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
+        ListenerState.detachService(this)
         ListenerState.setConnected(false)
         appendLog("Service listener terputus, mencoba hubungkan ulang...")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -41,14 +35,52 @@ class GoBizNotificationListenerService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
-        if (!Prefs.isEnabled(applicationContext)) return
+        processNotification(sbn, fromManualScan = false)
+    }
 
-        val pkg = sbn.packageName ?: return
+    fun scanActiveNotifications(): String {
+        val active = try {
+            activeNotifications
+        } catch (e: Exception) {
+            val msg = "Gagal membaca notifikasi aktif: ${e.message}"
+            appendLog(msg)
+            return msg
+        }
+
+        if (active == null || active.isEmpty()) {
+            val msg = "Scan aktif: tidak ada notifikasi di status bar."
+            appendLog(msg)
+            return msg
+        }
+
         val allowed = Prefs.getAllowedPackages(applicationContext)
-        if (pkg !in allowed) return
+        val distinctPackages = active.mapNotNull { it?.packageName }.distinct()
+        var matchedPkgCount = 0
+        var dispatched = 0
 
-        val notification = sbn.notification ?: return
-        val extras = notification.extras ?: return
+        for (sbn in active) {
+            if (sbn == null) continue
+            if (sbn.packageName in allowed) {
+                matchedPkgCount++
+                dispatched += processNotification(sbn, fromManualScan = true)
+            }
+        }
+
+        val pkgsLabel = if (distinctPackages.isEmpty()) "-" else distinctPackages.joinToString(", ")
+        val summary = "Scan aktif: ${active.size} notif ($pkgsLabel), cocok whitelist: $matchedPkgCount, diproses: $dispatched"
+        appendLog(summary)
+        return summary
+    }
+
+    private fun processNotification(sbn: StatusBarNotification, fromManualScan: Boolean): Int {
+        if (!Prefs.isEnabled(applicationContext)) return 0
+
+        val pkg = sbn.packageName ?: return 0
+        val allowed = Prefs.getAllowedPackages(applicationContext)
+        if (pkg !in allowed) return 0
+
+        val notification = sbn.notification ?: return 0
+        val extras = notification.extras ?: return 0
         val isGroupSummary = (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
         val isOngoing = sbn.isOngoing
 
@@ -58,86 +90,73 @@ class GoBizNotificationListenerService : NotificationListenerService() {
         val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
             ?.mapNotNull { it?.toString()?.trim() }
             ?.filter { it.isNotEmpty() }
-            ?.joinToString(" | ")
-            ?.takeIf { it.isNotEmpty() }
-
-        val text = when {
-            !bigText.isNullOrEmpty() -> bigText
-            !normalText.isNullOrEmpty() -> normalText
-            !textLines.isNullOrEmpty() -> textLines
-            else -> ""
-        }
+            .orEmpty()
 
         val strictMode = Prefs.isStrictFilterEnabled(applicationContext)
-        val decision = NotificationFilter.evaluate(
+        val extraction = NotificationExtractor.extract(
             title = title,
-            text = text,
+            bigText = bigText,
+            normalText = normalText,
+            textLines = textLines,
             isGroupSummary = isGroupSummary,
             isOngoing = isOngoing,
             strictPaymentOnly = strictMode
         )
 
-        if (!decision.accepted || decision.amount == null) {
-            if (!isGroupSummary && !isOngoing && (title.isNotEmpty() || text.isNotEmpty())) {
-                appendLog("Diabaikan ($pkg): ${decision.reason}")
+        if (extraction.payments.isEmpty()) {
+            val isSilentSummary = isGroupSummary && textLines.isEmpty()
+            if (!isSilentSummary && !isOngoing && (fromManualScan || title.isNotEmpty() || !normalText.isNullOrEmpty() || !bigText.isNullOrEmpty())) {
+                appendLog("Diabaikan ($pkg): ${extraction.skipReason ?: "tidak cocok"}")
             }
-            return
-        }
-
-        val amount = decision.amount
-        val postTimeMs = if (sbn.postTime > 0L) sbn.postTime else System.currentTimeMillis()
-        val eventHash = NominalParser.buildEventHash(
-            packageName = pkg,
-            title = title,
-            text = text,
-            amount = amount,
-            postTimeMs = postTimeMs,
-            bucketSeconds = 60L
-        )
-
-        if (!Prefs.markHashSeenIfNew(applicationContext, eventHash)) {
-            appendLog("Duplikat lokal diabaikan (Rp$amount)")
-            return
+            return 0
         }
 
         val apiUrl = Prefs.getApiUrl(applicationContext)
         val secret = Prefs.getSecret(applicationContext)
         if (apiUrl.isBlank() || secret.isBlank()) {
-            appendLog("Dilewati: URL/Secret belum diisi (Rp$amount)")
-            return
+            appendLog("Dilewati ($pkg): URL/Secret belum diisi")
+            return 0
         }
 
         val appName = resolveAppLabel(pkg)
-        val receivedAtIso = ApiClient.formatIsoUtc(System.currentTimeMillis())
+        val postTimeMs = if (sbn.postTime > 0L) sbn.postTime else System.currentTimeMillis()
+        var count = 0
 
-        val input = Data.Builder()
-            .putString(PaymentUploadWorker.KEY_EVENT_HASH, eventHash)
-            .putString(PaymentUploadWorker.KEY_PACKAGE_NAME, pkg)
-            .putString(PaymentUploadWorker.KEY_APP_NAME, appName)
-            .putString(PaymentUploadWorker.KEY_TITLE, title)
-            .putString(PaymentUploadWorker.KEY_TEXT, text)
-            .putLong(PaymentUploadWorker.KEY_AMOUNT, amount)
-            .putLong(PaymentUploadWorker.KEY_NOTIFICATION_TIME, postTimeMs)
-            .putString(PaymentUploadWorker.KEY_RECEIVED_AT, receivedAtIso)
-            .putBoolean(PaymentUploadWorker.KEY_IS_TEST, false)
-            .build()
+        for (payment in extraction.payments) {
+            val eventHash = NominalParser.buildEventHash(
+                packageName = pkg,
+                title = payment.title,
+                text = payment.text,
+                amount = payment.amount,
+                postTimeMs = postTimeMs,
+                bucketSeconds = 60L
+            )
 
-        val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
-            .build()
+            if (!Prefs.markHashSeenIfNew(applicationContext, eventHash)) {
+                if (fromManualScan) {
+                    appendLog("Duplikat lokal diabaikan (Rp${payment.amount}, $appName)")
+                } else {
+                    appendLog("Duplikat lokal diabaikan (Rp${payment.amount})")
+                }
+                continue
+            }
 
-        val request = OneTimeWorkRequestBuilder<PaymentUploadWorker>()
-            .setInputData(input)
-            .setConstraints(constraints)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15L, TimeUnit.SECONDS)
-            .build()
+            val event = PaymentEvent(
+                eventHash = eventHash,
+                packageName = pkg,
+                appName = appName,
+                title = payment.title,
+                text = payment.text,
+                amount = payment.amount,
+                notificationTimeMs = postTimeMs,
+                receivedAtIso = ApiClient.formatIsoUtc(System.currentTimeMillis()),
+                isTest = false
+            )
+            PaymentDispatcher.dispatchDirectWithFallback(applicationContext, event)
+            count++
+        }
 
-        WorkManager.getInstance(applicationContext).enqueueUniqueWork(
-            "pay_$eventHash",
-            ExistingWorkPolicy.KEEP,
-            request
-        )
-        appendLog("Antre kirim Rp$amount ($appName)")
+        return count
     }
 
     private fun resolveAppLabel(pkg: String): String {

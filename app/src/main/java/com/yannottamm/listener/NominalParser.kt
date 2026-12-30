@@ -86,7 +86,13 @@ object NominalParser {
         val bucket = postTimeMs / safeBucketMs
         val normTitle = normalizeText(title)
         val normText = normalizeText(text)
-        return sha256Hex("${packageName.trim()}|${amount ?: 0L}|$normTitle|$normText|$bucket")
+        val canonicalContent = when {
+            normTitle.isEmpty() -> normText
+            normText.isEmpty() -> normTitle
+            normText.startsWith(normTitle) -> normText
+            else -> "$normTitle $normText"
+        }
+        return sha256Hex("${packageName.trim()}|${amount ?: 0L}|$canonicalContent|$bucket")
     }
 
     fun sha256Hex(input: String): String {

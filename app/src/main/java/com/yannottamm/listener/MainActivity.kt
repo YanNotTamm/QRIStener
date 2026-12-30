@@ -1,7 +1,6 @@
 package com.yannottamm.listener
 
 import android.Manifest
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -9,9 +8,10 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
-import android.service.notification.NotificationListenerService
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
@@ -34,12 +34,16 @@ import java.util.concurrent.Executors
 class MainActivity : AppCompatActivity() {
 
     private val executor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var lastAutoRebindAtMs = 0L
 
     private lateinit var tvPermissionStatus: TextView
     private lateinit var tvServiceConnectionStatus: TextView
     private lateinit var tvBatteryStatus: TextView
     private lateinit var tvRestrictedHint: TextView
     private lateinit var btnOpenPermission: MaterialButton
+    private lateinit var btnForceRebind: MaterialButton
+    private lateinit var btnScanActive: MaterialButton
     private lateinit var btnOpenBattery: MaterialButton
     private lateinit var btnOpenAppInfo: MaterialButton
     private lateinit var switchEnabled: MaterialSwitch
@@ -51,6 +55,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etSecret: TextInputEditText
     private lateinit var tilPackages: TextInputLayout
     private lateinit var etPackages: TextInputEditText
+    private lateinit var btnPickApps: MaterialButton
     private lateinit var btnSave: MaterialButton
     private lateinit var btnTest: MaterialButton
     private lateinit var tvTestResult: TextView
@@ -92,22 +97,27 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val refreshStatusRunnable = Runnable {
+        if (!isFinishing && !isDestroyed) {
+            refreshHealthStatus()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
-        if (isNotificationAccessGranted() && !ListenerState.isConnected() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            try {
-                NotificationListenerService.requestRebind(
-                    ComponentName(this, GoBizNotificationListenerService::class.java)
-                )
-            } catch (_: Exception) {
-                // Best-effort rebind
-            }
+        val now = System.currentTimeMillis()
+        if (isNotificationAccessGranted() && !ListenerState.isConnected() && now - lastAutoRebindAtMs >= 10_000L) {
+            lastAutoRebindAtMs = now
+            ListenerRebinder.forceRebind(this)
+            mainHandler.removeCallbacks(refreshStatusRunnable)
+            mainHandler.postDelayed(refreshStatusRunnable, 1500L)
         }
         refreshHealthStatus()
         refreshLogs()
     }
 
     override fun onStop() {
+        mainHandler.removeCallbacks(refreshStatusRunnable)
         ListenerState.setCallback(null)
         Prefs.unregisterOnChangeListener(this, prefListener)
         super.onStop()
@@ -144,6 +154,8 @@ class MainActivity : AppCompatActivity() {
         tvBatteryStatus = findViewById(R.id.tvBatteryStatus)
         tvRestrictedHint = findViewById(R.id.tvRestrictedHint)
         btnOpenPermission = findViewById(R.id.btnOpenPermission)
+        btnForceRebind = findViewById(R.id.btnForceRebind)
+        btnScanActive = findViewById(R.id.btnScanActive)
         btnOpenBattery = findViewById(R.id.btnOpenBattery)
         btnOpenAppInfo = findViewById(R.id.btnOpenAppInfo)
         switchEnabled = findViewById(R.id.switchEnabled)
@@ -155,6 +167,7 @@ class MainActivity : AppCompatActivity() {
         etSecret = findViewById(R.id.etSecret)
         tilPackages = findViewById(R.id.tilPackages)
         etPackages = findViewById(R.id.etPackages)
+        btnPickApps = findViewById(R.id.btnPickApps)
         btnSave = findViewById(R.id.btnSave)
         btnTest = findViewById(R.id.btnTest)
         tvTestResult = findViewById(R.id.tvTestResult)
@@ -212,8 +225,58 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnOpenPermission.setOnClickListener { openNotificationListenerSettings() }
+        btnForceRebind.setOnClickListener {
+            if (!isNotificationAccessGranted()) {
+                Toast.makeText(this, "Aktifkan izin Akses Notifikasi terlebih dahulu.", Toast.LENGTH_SHORT).show()
+                openNotificationListenerSettings()
+                return@setOnClickListener
+            }
+            lastAutoRebindAtMs = System.currentTimeMillis()
+            ListenerRebinder.forceRebind(this)
+            Prefs.appendLog(this, "Memaksa sambung ulang service...")
+            Toast.makeText(this, "Menyambungkan ulang service listener...", Toast.LENGTH_SHORT).show()
+            mainHandler.removeCallbacks(refreshStatusRunnable)
+            mainHandler.postDelayed(refreshStatusRunnable, 1500L)
+        }
+        btnScanActive.setOnClickListener {
+            val activeService = ListenerState.getActiveService()
+            if (activeService == null) {
+                if (isNotificationAccessGranted()) {
+                    ListenerRebinder.forceRebind(this)
+                    mainHandler.removeCallbacks(refreshStatusRunnable)
+                    mainHandler.postDelayed(refreshStatusRunnable, 1500L)
+                    Toast.makeText(this, "Service sedang disambungkan ulang. Coba tekan lagi sebentar.", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(this, "Aktifkan izin Akses Notifikasi terlebih dahulu.", Toast.LENGTH_SHORT).show()
+                }
+                return@setOnClickListener
+            }
+            val result = activeService.scanActiveNotifications()
+            refreshLogs()
+            Toast.makeText(this, result, Toast.LENGTH_LONG).show()
+        }
         btnOpenBattery.setOnClickListener { openBatterySettings() }
         btnOpenAppInfo.setOnClickListener { openAppInfoSettings() }
+
+        btnPickApps.setOnClickListener {
+            val current = etPackages.text?.toString()
+                .orEmpty()
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+            InstalledAppPicker.show(this, current, executor) { selected ->
+                val csv = selected.joinToString(",")
+                etPackages.setText(csv)
+                tilPackages.error = null
+                Prefs.setAllowedPackages(this, csv)
+                Toast.makeText(
+                    this,
+                    "${selected.size} aplikasi dipilih & disimpan",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
 
         btnSave.setOnClickListener {
             if (validateAndPersistForm()) {
@@ -423,6 +486,8 @@ class MainActivity : AppCompatActivity() {
 
         tvRestrictedHint.visibility =
             if (!granted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) View.VISIBLE else View.GONE
+        btnForceRebind.isEnabled = granted
+        btnScanActive.isEnabled = granted
     }
 
     private fun refreshLogs() {

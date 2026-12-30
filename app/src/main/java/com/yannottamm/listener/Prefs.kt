@@ -16,7 +16,7 @@ object Prefs {
     private const val KEY_SEEN_HASHES = "seen_event_hashes"
 
     const val DEFAULT_API_URL = "https://api.domain-anda.com"
-    const val DEFAULT_PACKAGES = "com.gojek.resto,com.gojek.gobiz"
+    const val DEFAULT_PACKAGES = "com.gojek.resto,com.gojek.gobiz,com.gojek.gopaymerchant,id.dana"
     private const val MAX_LOGS = 40
     private const val MAX_SEEN_HASHES = 50
 

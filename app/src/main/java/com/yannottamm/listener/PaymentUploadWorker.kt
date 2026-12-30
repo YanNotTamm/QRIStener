@@ -3,7 +3,6 @@ package com.yannottamm.listener
 import android.content.Context
 import androidx.work.Worker
 import androidx.work.WorkerParameters
-import org.json.JSONObject
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -62,7 +61,7 @@ class PaymentUploadWorker(
 
             when {
                 res.ok -> {
-                    val summary = parseSuccessSummary(res.body, res.statusCode, amount)
+                    val summary = PaymentDispatcher.parseSuccessSummary(res.body, res.statusCode, amount)
                     log("Rp$amount ($appName) -> $summary")
                     Result.success()
                 }
@@ -94,23 +93,6 @@ class PaymentUploadWorker(
         } catch (e: Exception) {
             log("Rp$amount -> Error kirim: ${e.message}")
             Result.failure()
-        }
-    }
-
-    private fun parseSuccessSummary(body: String, statusCode: Int, amount: Long): String {
-        return try {
-            val json = JSONObject(body)
-            when {
-                json.optBoolean("auto_approved", false) -> {
-                    val code = json.optString("order_code").ifBlank { "-" }
-                    "AUTO-APPROVE $code (Rp$amount)"
-                }
-                json.optBoolean("duplicate", false) -> "Duplikat diabaikan"
-                json.has("reason") -> json.optString("reason").ifBlank { "HTTP $statusCode" }
-                else -> "Terkirim (HTTP $statusCode)"
-            }
-        } catch (_: Exception) {
-            "Terkirim (HTTP $statusCode)"
         }
     }
 

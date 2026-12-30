@@ -100,6 +100,33 @@
                     android:orientation="horizontal">
 
                     <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnForceRebind"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1"
+                        android:minHeight="48dp"
+                        android:text="Sambung Ulang Service" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnScanActive"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:minHeight="48dp"
+                        android:text="Scan Notif Aktif" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnOpenBattery"
                         style="@style/Widget.Material3.Button.OutlinedButton"
                         android:layout_width="0dp"
@@ -219,7 +246,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
             android:hint="Package Aplikasi Merchant"
-            app:helperText="Pisahkan koma, contoh: com.gojek.resto,com.gojek.gobiz">
+            app:helperText="Pisahkan koma, contoh: com.gojek.resto,com.gojek.gobiz,id.dana">
 
             <com.google.android.material.textfield.TextInputEditText
                 android:id="@+id/etPackages"
@@ -228,6 +255,15 @@
                 android:inputType="textNoSuggestions"
                 android:minHeight="48dp" />
         </com.google.android.material.textfield.TextInputLayout>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnPickApps"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:minHeight="48dp"
+            android:text="Pilih dari Aplikasi Terpasang" />
 
         <!-- Single Primary CTA + Secondary Test CTA -->
         <com.google.android.material.button.MaterialButton

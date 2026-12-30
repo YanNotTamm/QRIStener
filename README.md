@@ -31,7 +31,9 @@
 - **Tanpa Biaya Payment Gateway:** Cocok untuk QRIS statis/dinamis milik merchant sendiri (GoBiz, DANA Bisnis, Shopee Partner, dll.).
 - **Ekstraksi Nominal Akurat:** Memprioritaskan nominal transaksi berprefix `Rp`/`IDR`, mendukung desimal `,00`/`.00`, nominal `< Rp 1.000` hingga `Rp 500.000.000`, serta mengabaikan saldo, biaya MDR, diskon, Ref ID, dan tahun.
 - **Filter Ketat Anti False-Positive:** Mengabaikan notifikasi `group summary`, `ongoing`, refund, batal, gagal, pencairan/settlement, promo, dan OTP secara default.
-- **Anti-Duplikat & Antrean Offline (WorkManager):** Menggunakan `event_hash` (SHA-256 dengan *time bucket* 60 detik), ring buffer dedup lokal, serta retry otomatis (*exponential backoff*) ketika jaringan terputus atau server mengembalikan `429`/`5xx`.
+- **Anti-Duplikat, Pengiriman Instan & Fallback Offline (`v1.1.1`):** Mengirim HTTP POST **langsung instan** ala Tasker (kebal *throttling* `JobScheduler` saat *low storage* / Huawei EMUI), dan otomatis fallback ke `WorkManager` (*exponential backoff*) ketika jaringan putus atau server mengembalikan `429`/`5xx`.
+- **Force-Rebind Ala Tasker & Scan Notif Aktif (`v1.1.1`):** Auto toggle komponen (`DISABLED → ENABLED`) + `requestRebind()` + tombol **Sambung Ulang Service** dan **Scan Notif Aktif** agar cepat pulih di Huawei EMUI & Android lama.
+- **Dukungan Notifikasi Grup DANA (`+2` / `EXTRA_TEXT_LINES`):** Mengevaluasi tiap baris dalam grup secara terpisah sehingga promo/info di grup yang sama tidak memblokir notifikasi pembayaran masuk.
 - **Keamanan Webhook Diperketat:** HTTPS wajib di build *release*, `LISTENER_SECRET` terenkripsi via Android Keystore, plus tanda tangan `X-Listener-Signature` (HMAC-SHA256) dan `X-Listener-Timestamp`.
 - **Mode Kasir 24/7 & Auto-Rebind:** Opsi Foreground Service persisten, `requestRebind()` otomatis setelah putus/update, serta `BootReceiver` setelah HP restart.
 - **Test Koneksi & Log Live:** Validasi form inline, tombol *Test Koneksi* (`GET /api/listener/ping`), dan riwayat **40 log terakhir** yang ter-update real-time.
@@ -86,7 +88,7 @@ cd QRIStener
 4. *(Opsional)* Aktifkan **Mode Kasir 24/7** agar notifikasi persisten menjaga service tetap hidup di ROM agresif (MIUI/HyperOS/ColorOS/FuntouchOS).
 5. Isi **URL Server Webhook API** (wajib `https://` pada versi release).
 6. Isi **Listener Secret** (harus sama persis dengan `LISTENER_SECRET` di server Anda).
-7. Atur daftar **Package Aplikasi Merchant** sesuai aplikasi yang dipakai (default: `com.gojek.resto,com.gojek.gobiz`).
+7. Atur daftar **Package Aplikasi Merchant** langsung lewat tombol **Pilih dari Aplikasi Terpasang** (agar package name 100% akurat) atau ketik manual (default: `com.gojek.resto,com.gojek.gobiz,com.gojek.gopaymerchant,id.dana`).
 8. Klik **Simpan Pengaturan**, lalu klik **Test Koneksi**.
 
 ---

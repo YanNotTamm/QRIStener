@@ -1,12 +1,8 @@
 package com.yannottamm.listener
 
 import android.content.BroadcastReceiver
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.os.Build
-import android.service.notification.NotificationListenerService
-import androidx.core.app.NotificationManagerCompat
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -16,16 +12,7 @@ class BootReceiver : BroadcastReceiver() {
         }
 
         val appCtx = context.applicationContext
-        val enabledPackages = NotificationManagerCompat.getEnabledListenerPackages(appCtx)
-        if (appCtx.packageName in enabledPackages && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            try {
-                NotificationListenerService.requestRebind(
-                    ComponentName(appCtx, GoBizNotificationListenerService::class.java)
-                )
-            } catch (_: Exception) {
-                // Ignore OEM-specific refusals
-            }
-        }
+        ListenerRebinder.forceRebind(appCtx)
 
         if (Prefs.isEnabled(appCtx) && Prefs.isKeepAliveEnabled(appCtx)) {
             KeepAliveService.sync(appCtx)
