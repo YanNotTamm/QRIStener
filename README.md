@@ -1,10 +1,10 @@
 # QRIStener
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Android%208.0%2B%20(API%2026)-green.svg)]()
+[![Platform](https://img.shields.io/badge/Platform-Android%205.0%E2%80%9315%20(API%2021%E2%80%9335)-green.svg)]()
 [![JDK](https://img.shields.io/badge/JDK-17-orange.svg)]()
 
-**QRIStener** adalah aplikasi Android ringan berbasis `NotificationListenerService` yang membaca notifikasi pembayaran QRIS masuk (seperti **Gojek Merchant / GoBiz**, **DANA Bisnis**, **Shopee Partner**, atau aplikasi merchant lainnya) dan meneruskannya ke backend aplikasi Anda melalui webhook HTTP agar pembayaran dapat diverifikasi otomatis (**Auto-Accept QRIS**).
+**QRIStener** adalah aplikasi Android ringan berbasis `NotificationListenerService` yang membaca notifikasi pembayaran QRIS masuk (seperti **Gojek Merchant / GoBiz**, **DANA Bisnis**, **Shopee Partner**, atau aplikasi merchant lainnya) dan meneruskannya ke backend aplikasi Anda melalui webhook HTTPS agar pembayaran dapat diverifikasi otomatis (**Auto-Accept QRIS**).
 
 > **Catatan:** QRIStener **bukan** alat steganografi QR code. Proyek ini berfokus pada otomasi pembacaan notifikasi di perangkat sendiri ke server pribadi Anda.
 
@@ -17,6 +17,7 @@
 - [Quick Start (Build & Install)](#quick-start-build--install)
 - [Konfigurasi di HP Android](#konfigurasi-di-hp-android)
 - [Ringkasan API](#ringkasan-api)
+- [Kompatibilitas Android Jadul & Terbaru](#kompatibilitas-android-jadul--terbaru)
 - [Keamanan & Privasi](#keamanan--privasi)
 - [Disclaimer Hukum & Kepatuhan](#disclaimer-hukum--kepatuhan)
 - [Dokumentasi Lengkap](#dokumentasi-lengkap)
@@ -26,12 +27,14 @@
 
 ## Fitur Utama
 
+- **Support Android Jadul hingga Terbaru:** Berjalan dari **Android 5.0 Lollipop (API 21)** hingga **Android 15 (API 35)** lengkap dengan ikon PNG legacy dan adaptive icon Android 8+.
 - **Tanpa Biaya Payment Gateway:** Cocok untuk QRIS statis/dinamis milik merchant sendiri (GoBiz, DANA Bisnis, Shopee Partner, dll.).
-- **Ekstraksi Nominal Otomatis:** Mengambil nominal Rupiah secara otomatis dari teks notifikasi (`Rp 18.245`, `Rp18.245`, `18.245`, dsb.).
-- **Anti-Duplikat (Idempoten):** Setiap notifikasi dilengkapi `event_hash` (SHA-256) agar pembayaran tidak pernah diproses ganda.
-- **Autentikasi Webhook:** Menggunakan header `X-Listener-Secret` yang dicocokkan dengan `LISTENER_SECRET` di backend Anda.
-- **Multi-Package Merchant:** Daftar package aplikasi merchant dapat diatur langsung dari UI (default: `com.gojek.resto,com.gojek.gobiz`).
-- **Test Koneksi & Log Lokal:** Tersedia tombol *Test Koneksi* dan riwayat **30 notifikasi terakhir** langsung di layar HP.
+- **Ekstraksi Nominal Akurat:** Memprioritaskan nominal transaksi berprefix `Rp`/`IDR`, mendukung desimal `,00`/`.00`, nominal `< Rp 1.000` hingga `Rp 500.000.000`, serta mengabaikan saldo, biaya MDR, diskon, Ref ID, dan tahun.
+- **Filter Ketat Anti False-Positive:** Mengabaikan notifikasi `group summary`, `ongoing`, refund, batal, gagal, pencairan/settlement, promo, dan OTP secara default.
+- **Anti-Duplikat & Antrean Offline (WorkManager):** Menggunakan `event_hash` (SHA-256 dengan *time bucket* 60 detik), ring buffer dedup lokal, serta retry otomatis (*exponential backoff*) ketika jaringan terputus atau server mengembalikan `429`/`5xx`.
+- **Keamanan Webhook Diperketat:** HTTPS wajib di build *release*, `LISTENER_SECRET` terenkripsi via Android Keystore, plus tanda tangan `X-Listener-Signature` (HMAC-SHA256) dan `X-Listener-Timestamp`.
+- **Mode Kasir 24/7 & Auto-Rebind:** Opsi Foreground Service persisten, `requestRebind()` otomatis setelah putus/update, serta `BootReceiver` setelah HP restart.
+- **Test Koneksi & Log Live:** Validasi form inline, tombol *Test Koneksi* (`GET /api/listener/ping`), dan riwayat **40 log terakhir** yang ter-update real-time.
 
 ---
 
@@ -45,10 +48,10 @@
 [Notifikasi Gojek Merchant / GoBiz di HP Android]
            │
            ▼
-[Aplikasi QRIStener] ── POST /api/listener/payment-notification ──▶ [Backend Aplikasi Anda]
-   (Header: X-Listener-Secret)                                        (Verifikasi secret, cek
-                                                                       event_hash & cocokkan
-                                                                       nominal unik order)
+[QRIStener + WorkManager Queue] ── POST /api/listener/payment-notification ──▶ [Backend Aplikasi Anda]
+   (X-Listener-Secret,                                                          (Verifikasi HMAC & secret,
+    X-Listener-Timestamp,                                                        cek UNIQUE event_hash,
+    X-Listener-Signature)                                                        cocokkan nominal order)
 ```
 
 ---
@@ -56,78 +59,90 @@
 ## Quick Start (Build & Install)
 
 ### Prasyarat
-- **Android Studio** terbaru
 - **JDK 17**
-- **Android SDK 35**
-- Perangkat Android minimal **Android 8.0 (API 26)**
+- **Android SDK 35** (Build Tools 35.0.0)
+- Perangkat Android minimal **Android 5.0 (API 21)**
 
-### Langkah Build
-1. **Clone repository:**
-   ```bash
-   git clone https://github.com/YanNotTamm/QRIStener.git
-   ```
-2. **Build APK:**
-   - Buka folder `QRIStener` di **Android Studio**.
-   - Klik **Build → Build Bundle(s) / APK(s) → Build APK(s)**, atau langsung **Run** ke perangkat Android Anda.
+### Langkah Build via CLI (Gradle Wrapper)
+```bash
+git clone https://github.com/YanNotTamm/QRIStener.git
+cd QRIStener
+
+# Jalankan unit test
+./gradlew :app:testDebugUnitTest
+
+# Build APK Debug & Release (R8 minify)
+./gradlew :app:assembleDebug :app:assembleRelease
+```
 
 ---
 
 ## Konfigurasi di HP Android
 
 1. Buka aplikasi **QRIStener**.
-2. Klik **Buka Pengaturan Akses Notifikasi**, lalu aktifkan izin untuk **QRIStener**.
-   - *Pengguna Android 13+ (sideload APK):* jika opsi terkunci, buka **Info Aplikasi → ikon titik tiga → Allow restricted settings** terlebih dahulu.
-3. Isi **URL Server Webhook API** (contoh: `https://api.domain-anda.com`).
-4. Isi **Listener Secret** (harus sama persis dengan `LISTENER_SECRET` di server Anda).
-5. Atur daftar **Package Merchant** sesuai aplikasi yang dipakai (default: `com.gojek.resto,com.gojek.gobiz`).
-6. Klik **Simpan**, lalu klik **Test Koneksi**.
+2. Klik **Atur Akses Notifikasi**, lalu aktifkan izin untuk **QRIStener**.
+   - *Pengguna Android 13+ (sideload APK):* jika opsi terkunci abu-abu, buka **Info Aplikasi → ikon titik tiga → Allow restricted settings** terlebih dahulu.
+3. *(Disarankan)* Klik **Atur Baterai** lalu pilih **Tidak dibatasi / Unrestricted** (khusus Android 6.0+).
+4. *(Opsional)* Aktifkan **Mode Kasir 24/7** agar notifikasi persisten menjaga service tetap hidup di ROM agresif (MIUI/HyperOS/ColorOS/FuntouchOS).
+5. Isi **URL Server Webhook API** (wajib `https://` pada versi release).
+6. Isi **Listener Secret** (harus sama persis dengan `LISTENER_SECRET` di server Anda).
+7. Atur daftar **Package Aplikasi Merchant** sesuai aplikasi yang dipakai (default: `com.gojek.resto,com.gojek.gobiz`).
+8. Klik **Simpan Pengaturan**, lalu klik **Test Koneksi**.
 
 ---
 
 ## Ringkasan API
 
-Endpoint utama yang dikirim oleh QRIStener ke backend Anda:
-
-- **Method & Path:** `POST /api/listener/payment-notification`
+- **Health Check:** `GET /api/listener/ping`
+- **Webhook Pembayaran:** `POST /api/listener/payment-notification`
 - **Headers:**
-  - `Content-Type: application/json`
+  - `Content-Type: application/json; charset=utf-8`
   - `X-Listener-Secret: <LISTENER_SECRET>`
+  - `X-Listener-Timestamp: <unix_epoch_seconds>`
+  - `X-Listener-Signature: <hex_hmac_sha256>`
 
-> Contoh payload JSON acuan:
+Contoh payload JSON yang dikirim aplikasi:
 ```json
 {
   "event_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "package_name": "com.gojek.gobiz",
+  "app_name": "GoBiz",
   "title": "Pembayaran QRIS diterima",
   "text": "Kamu menerima pembayaran sebesar Rp 18.245 dari BUDI S.",
   "amount": 18245,
   "currency": "IDR",
   "notification_time": 1766368800000,
+  "received_at": "2025-12-22T02:00:00Z",
   "is_test": false
 }
 ```
 
-Untuk spesifikasi lengkap (termasuk strategi kode unik, kode status HTTP, cURL test, dan contoh handler backend), lihat **[documentation.md](https://www.google.com/search?q=.%2Fdocumentation.md)**.
+Spesifikasi lengkap (verifikasi HMAC, format respons JSON, kode status HTTP, strategi kode unik, cURL, dan troubleshooting) tersedia di **[Documentation.md](./Documentation.md)**.
+
+---
+
+## Kompatibilitas Android Jadul & Terbaru
+
+- **Android 5.0–5.1 (API 21–22):** Enkripsi secret via RSA-wrapped AES Keystore dengan fallback aman untuk quirk OEM lama; tanpa syarat battery optimization; ikon launcher PNG legacy.
+- **Android 6.0–7.1 (API 23–25):** Enkripsi secret via AES-256-GCM Android Keystore; tombol pengaturan baterai aktif; `requestRebind()` aktif mulai API 24.
+- **Android 8.0–12 (API 26–31):** Adaptive icon, Notification Channel untuk Mode Kasir 24/7, `FLAG_IMMUTABLE`, dan aturan `dataExtractionRules`.
+- **Android 13–15 (API 33–35):** Panduan Restricted Settings, runtime permission `POST_NOTIFICATIONS` untuk Mode Kasir 24/7, tipe Foreground Service `specialUse`, dan Edge-to-Edge `WindowInsets`.
 
 ---
 
 ## Keamanan & Privasi
 
-- **Wajib HTTPS** di lingkungan produksi untuk mencegah penyadapan header `X-Listener-Secret` maupun data notifikasi.
+- **Wajib HTTPS** di build *release* (`cleartextTrafficPermitted="false"` via Network Security Config).
 - **Perangkat khusus:** Disarankan menjalankan QRIStener pada ponsel khusus kasir/merchant agar tidak membaca notifikasi pribadi (OTP, chat, email).
-- **Constant-time verification:** Verifikasi `X-Listener-Secret` di backend menggunakan perbandingan *constant-time* (mis. `timingSafeEqual`, `compare_digest`, `hash_equals`).
+- **Verifikasi HMAC & Constant-Time:** Verifikasi `X-Listener-Signature` dan `X-Listener-Secret` di backend dengan perbandingan *constant-time*.
 - **Idempotency database:** Pasang constraint `UNIQUE` pada kolom `event_hash` di database agar aman dari duplikasi maupun *race condition*.
-- **Minimisasi data:** Hindari menyimpan teks mentah notifikasi (yang dapat berisi nama pengirim) lebih lama dari kebutuhan rekonsiliasi.
+- **Enkripsi lokal:** `LISTENER_SECRET` disimpan terenkripsi dan dikecualikan dari backup cloud maupun device-to-device transfer.
 
 ---
 
 ## Disclaimer Hukum & Kepatuhan
 
-Teknologi pembacaan notifikasi pada perangkat milik sendiri pada dasarnya tidak otomatis ilegal. Namun, pengguna **bertanggung jawab penuh** atas penggunaan proyek ini, termasuk:
-
-- **Syarat & Ketentuan (ToS) Merchant:** Otomasi pembacaan notifikasi dapat bertentangan dengan ToS penyedia layanan merchant (risiko pembatasan atau penangguhan akun).
-- **Perlindungan Data Pribadi (UU PDP):** Jika beroperasi di Indonesia, pastikan pengelolaan data transaksi/identitas pengirim mematuhi prinsip minimisasi, keamanan, dan retensi data sesuai UU PDP.
-- **Larangan Penyalahgunaan:** Dilarang menggunakan aplikasi ini untuk intersepsi ilegal, pengawasan tanpa izin, atau membaca notifikasi perangkat milik pihak lain tanpa persetujuan sah.
+Pengguna **bertanggung jawab penuh** atas penggunaan proyek ini, termasuk kepatuhan terhadap Syarat & Ketentuan (ToS) penyedia merchant dan regulasi Perlindungan Data Pribadi (UU PDP). Dilarang menggunakan aplikasi ini untuk intersepsi ilegal atau membaca notifikasi perangkat pihak lain tanpa persetujuan sah.
 
 Dokumen ini bukan merupakan opini hukum resmi.
 
@@ -135,12 +150,10 @@ Dokumen ini bukan merupakan opini hukum resmi.
 
 ## Dokumentasi Lengkap
 
-Panduan integrasi backend, strategi kode unik, troubleshooting (termasuk MIUI/HyperOS/ColorOS), serta review edge case parsing notifikasi tersedia di **[documentation.md](https://www.google.com/search?q=.%2Fdocumentation.md)**.
+Lihat **[Documentation.md](./Documentation.md)** untuk panduan integrasi backend, contoh verifikasi HMAC, format respons JSON, dan troubleshooting.
 
 ---
 
 ## Lisensi
 
-Proyek ini dilisensikan di bawah **[MIT License](https://www.google.com/search?q=.%2FLICENSE)** — bebas digunakan, dimodifikasi, dan didistribusikan (termasuk untuk keperluan komersial) dengan syarat menyertakan pemberitahuan lisensi asli. Perangkat lunak disediakan *"AS IS"* tanpa jaminan apa pun (*NO WARRANTY*).
-
-> Pastikan file `LICENSE` berisi teks MIT License sudah ditambahkan di root repository.
+Proyek ini dilisensikan di bawah **[MIT License](./LICENSE)** — bebas digunakan, dimodifikasi, dan didistribusikan dengan syarat menyertakan pemberitahuan lisensi asli. Perangkat lunak disediakan *"AS IS"* tanpa jaminan apa pun (*NO WARRANTY*).

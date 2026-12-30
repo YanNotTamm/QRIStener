@@ -1,8 +1,6 @@
-# Dokumentasi Teknis — QRIStener
+# Dokumentasi Teknis — QRIStener (v1.1.0)
 
-Dokumentasi ini melengkapi `README.md` untuk integrasi backend, strategi pencocokan nominal transaksi, pengujian, serta pemecahan masalah (**QRIStener**, sebelumnya *YanNotTamm-Listener*).
-
-> **Catatan Audit:** Struktur payload JSON dan beberapa detail internal di bawah merupakan spesifikasi acuan berdasarkan arsitektur yang tercatat. Sesuaikan nama field opsional apabila terdapat perbedaan dengan model data di kode sumber Android terbaru.
+Dokumentasi ini melengkapi [README.md](./README.md) untuk integrasi backend, verifikasi keamanan webhook (HMAC + Secret), format respons JSON, strategi pencocokan nominal unik, serta dukungan **Android 5.0 (API 21) – Android 15 (API 35)**.
 
 ---
 
@@ -10,13 +8,14 @@ Dokumentasi ini melengkapi `README.md` untuk integrasi backend, strategi pencoco
 
 1. [Arsitektur Alur Data](#1-arsitektur-alur-data)
 2. [Spesifikasi Endpoint & Payload JSON](#2-spesifikasi-endpoint--payload-json)
-3. [Autentikasi & Idempotency](#3-autentikasi--idempotency)
-4. [Strategi Kode Unik (Unique Amount)](#4-strategi-kode-unik-unique-amount)
-5. [Konfigurasi Multi-Package Merchant](#5-konfigurasi-multi-package-merchant)
-6. [Kode Status HTTP & Retry](#6-kode-status-http--retry)
-7. [Pengujian dengan cURL](#7-pengujian-dengan-curl)
-8. [Troubleshooting](#8-troubleshooting)
-9. [Keamanan, Privasi (UU PDP) & Batasan](#9-keamanan-privasi-uu-pdp--batasan)
+3. [Autentikasi, HMAC Signature & Idempotency](#3-autentikasi-hmac-signature--idempotency)
+4. [Format Respons Backend yang Dibaca Aplikasi](#4-format-respons-backend-yang-dibaca-aplikasi)
+5. [Strategi Kode Unik (Unique Amount)](#5-strategi-kode-unik-unique-amount)
+6. [Konfigurasi Multi-Package Merchant](#6-konfigurasi-multi-package-merchant)
+7. [Kode Status HTTP & Perilaku Retry WorkManager](#7-kode-status-http--perilaku-retry-workmanager)
+8. [Pengujian dengan cURL](#8-pengujian-dengan-curl)
+9. [Troubleshooting (Termasuk Android Jadul & Android 13–15)](#9-troubleshooting-termasuk-android-jadul--android-1315)
+10. [Keamanan, Privasi (UU PDP) & Batasan](#10-keamanan-privasi-uu-pdp--batasan)
 
 ---
 
@@ -30,16 +29,19 @@ Aplikasi Merchant (GoBiz / DANA Bisnis / Shopee Partner)
       │  (menampilkan notifikasi sistem Android)
       ▼
 QRIStener (NotificationListenerService)
-  ├─ Filter package name sesuai whitelist UI
-  ├─ Ekstraksi nominal Rupiah & sanitasi teks
-  ├─ Bangun event_hash (SHA-256)
-  └─ Simpan ke log lokal (30 entri terakhir)
+  ├─ Cek izin, status aktif, dan whitelist package
+  ├─ Abaikan FLAG_GROUP_SUMMARY, isOngoing, teks kosong
+  ├─ Filter ketat (tolak refund/batal/gagal/pencairan/promo/OTP)
+  ├─ Ekstraksi nominal akurat (prioritas Rp/IDR, abaikan saldo/MDR/Ref ID)
+  ├─ Bangun event_hash (SHA-256 + time bucket 60 detik) + dedup lokal (50 hash)
+  └─ Antrekan ke WorkManager (NetworkType.CONNECTED + exponential backoff)
       │
-      ▼  HTTP POST + Header X-Listener-Secret
+      ▼  HTTPS POST + X-Listener-Secret + X-Listener-Timestamp + X-Listener-Signature
 Backend Server (`POST /api/listener/payment-notification`)
+  ├─ Cek selisih timestamp (anti-replay, mis. <= 300 detik)
+  ├─ Verifikasi X-Listener-Signature (HMAC-SHA256, constant-time compare)
   ├─ Verifikasi X-Listener-Secret (constant-time compare)
-  ├─ Cek duplikasi event_hash di DB/cache
-  ├─ Validasi status transaksi & anti-refund/gagal
+  ├─ Cek UNIQUE event_hash di DB
   └─ Cocokkan nominal dengan order PENDING -> LUNAS
 ```
 
@@ -47,18 +49,27 @@ Backend Server (`POST /api/listener/payment-notification`)
 
 ## 2. Spesifikasi Endpoint & Payload JSON
 
+### Endpoint 1: Health Check (`Test Koneksi`)
+- **Method:** `GET`
+- **Path:** `/api/listener/ping`
+- **Signature string:** `"${timestampSec}.GET./api/listener/ping"`
+
+### Endpoint 2: Webhook Pembayaran Masuk
 - **Method:** `POST`
 - **Path:** `/api/listener/payment-notification`
-- **Content-Type:** `application/json`
+- **Content-Type:** `application/json; charset=utf-8`
+- **Signature string:** `"${timestampSec}.${rawBody}"`
 
-### Header Wajib
+### Header Wajib pada Semua Request
 
 | Header | Wajib | Keterangan |
 | :--- | :---: | :--- |
-| `Content-Type` | Ya | `application/json` |
-| `X-Listener-Secret` | Ya | Token rahasia yang harus sama persis dengan `LISTENER_SECRET` di backend |
+| `Accept` | Ya | `application/json` |
+| `X-Listener-Secret` | Ya | Token rahasia yang sama dengan `LISTENER_SECRET` di backend |
+| `X-Listener-Timestamp` | Ya | Unix epoch detik saat request dikirim (mis. `"1766368800"`) |
+| `X-Listener-Signature` | Ya | Hex lowercase **HMAC-SHA256** menggunakan key `LISTENER_SECRET` |
 
-### Contoh Payload (Acuan)
+### Payload JSON Aktual (`POST /api/listener/payment-notification`)
 
 ```json
 {
@@ -70,144 +81,165 @@ Backend Server (`POST /api/listener/payment-notification`)
   "amount": 18245,
   "currency": "IDR",
   "notification_time": 1766368800000,
-  "received_at": "2026-12-22T02:00:00Z",
+  "received_at": "2025-12-22T02:00:00Z",
   "is_test": false
 }
 ```
 
-### Deskripsi Field
-
 | Field | Tipe | Keterangan |
 | :--- | :--- | :--- |
-| `event_hash` | `string` | Hash SHA-256 untuk idempotency / mencegah pemrosesan ganda |
-| `package_name` | `string` | Package Android sumber notifikasi (mis. `com.gojek.gobiz`) |
-| `app_name` | `string` | Nama tampilan aplikasi (opsional) |
-| `title` | `string` | Judul notifikasi (bisa kosong pada sebagian perangkat) |
-| `text` | `string` | Isi lengkap notifikasi pembayaran *(perlakukan sebagai data sensitif sesuai UU PDP)* |
-| `amount` | `integer` | Nominal Rupiah bersih tanpa titik/koma desimal (mis. `18245`) |
-| `currency` | `string` | Default `IDR` |
-| `notification_time` | `integer` | Timestamp notifikasi dalam epoch milidetik |
-| `received_at` | `string` | Waktu ISO-8601 UTC saat aplikasi membaca notifikasi (opsional) |
-| `is_test` | `boolean` | `true` saat dipicu dari fitur *Test Koneksi* (backend harus abaikan mutasi saldo/order) |
+| `event_hash` | `string` | SHA-256 hex dari `package\|amount\|norm_title\|norm_text\|bucket_60s` |
+| `package_name` | `string` | Package Android sumber notifikasi |
+| `app_name` | `string` | Label aplikasi hasil `PackageManager` (fallback ke `package_name`) |
+| `title` | `string` | Judul notifikasi (`EXTRA_TITLE`) |
+| `text` | `string` | Isi notifikasi (`EXTRA_BIG_TEXT`, fallback `EXTRA_TEXT` / `EXTRA_TEXT_LINES`) |
+| `amount` | `integer` | Nominal Rupiah bulat (selalu `> 0`) |
+| `currency` | `string` | Selalu `"IDR"` |
+| `notification_time` | `integer` | `sbn.postTime` dalam epoch milidetik |
+| `received_at` | `string` | Timestamp ISO-8601 UTC saat aplikasi memproses notifikasi |
+| `is_test` | `boolean` | `false` untuk notifikasi riil; backend wajib abaikan mutasi jika `true` |
 
 ---
 
-## 3. Autentikasi & Idempotency
+## 3. Autentikasi, HMAC Signature & Idempotency
 
-### Verifikasi `X-Listener-Secret`
-- Simpan `LISTENER_SECRET` di environment variable backend (jangan *hardcode* di kode sumber).
-- Gunakan **constant-time comparison** (mis. `crypto.timingSafeEqual`, `hmac.compare_digest`, `hash_equals`, `subtle.ConstantTimeCompare`) agar tidak rentan *timing attack*.
-- Wajib gunakan **HTTPS** di produksi.
+### Verifikasi di Backend (Contoh Node.js)
+```js
+const crypto = require('crypto');
 
-### Strategi `event_hash` (SHA-256)
-Untuk mencegah duplikasi saat Android menampilkan ulang notifikasi (*re-post*, *grouped notification*, atau *retry* jaringan):
-- Masukkan kombinasi komponen stabil dalam hash, misalnya:
-  `package_name | amount | normalized_title | normalized_text | time_bucket`
-- Hindari memakai `System.currentTimeMillis()` mentah tanpa *bucket* waktu (mis. per 10–60 detik), karena notifikasi yang sama yang terkirim ulang 1 detik kemudian akan menghasilkan hash berbeda.
-- Di sisi backend, buat **UNIQUE constraint** pada kolom `event_hash` di database agar tetap aman terhadap *race condition* ketika dua request masuk bersamaan.
+function verifyListenerRequest(req, rawBody, secret) {
+  const providedSecret = req.headers['x-listener-secret'] || '';
+  const ts = req.headers['x-listener-timestamp'] || '';
+  const sig = req.headers['x-listener-signature'] || '';
+
+  // 1. Cek anti-replay (toleransi 5 menit)
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (Math.abs(nowSec - Number(ts)) > 300) return false;
+
+  // 2. Hitung ulang HMAC-SHA256 atas raw body
+  const payloadToSign = req.method === 'GET'
+    ? `${ts}.GET.${req.path}`
+    : `${ts}.${rawBody}`;
+
+  const expectedSig = crypto
+    .createHmac('sha256', secret)
+    .update(payloadToSign, 'utf8')
+    .digest('hex');
+
+  const safeEqual = (a, b) => {
+    const bufA = Buffer.from(a, 'utf8');
+    const bufB = Buffer.from(b, 'utf8');
+    return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+  };
+
+  return safeEqual(providedSecret, secret) && safeEqual(sig, expectedSig);
+}
+```
+
+### Strategi `event_hash`
+- QRIStener menormalisasi spasi/huruf kecil dan mengelompokkan waktu ke **bucket 60 detik** (`postTimeMs / 60_000`) sehingga notifikasi yang di-repost Android beberapa detik kemudian menghasilkan hash yang sama.
+- Simpan `event_hash` dengan constraint `UNIQUE` di database untuk perlindungan penuh terhadap duplikasi maupun *race condition*.
 
 ---
 
-## 4. Strategi Kode Unik (Unique Amount)
+## 4. Format Respons Backend yang Dibaca Aplikasi
 
-Karena QRIS statis/notifikasi merchant umumnya **tidak menyertakan ID order internal**, pencocokan dilakukan lewat **nominal unik**.
+### Respons `GET /api/listener/ping` (`200 OK`)
+```json
+{
+  "ok": true,
+  "payment_verify_mode": "auto"
+}
+```
+Aplikasi menampilkan nilai `payment_verify_mode` pada banner hasil *Test Koneksi*.
 
-### Skema Pembuatan Order
+### Respons `POST /api/listener/payment-notification` (`200 OK`)
+```json
+{
+  "auto_approved": true,
+  "order_code": "ORD-2026-0042",
+  "duplicate": false,
+  "reason": "matched"
+}
+```
+- Jika `auto_approved: true`, log mencatat `AUTO-APPROVE <order_code> (Rp<amount>)`.
+- Jika `duplicate: true`, log mencatat `Duplikat diabaikan`.
+- Jika tidak cocok, kirim `200 OK` dengan `{"auto_approved": false, "reason": "unmatched"}` agar WorkManager tidak melakukan retry terus-menerus.
+
+---
+
+## 5. Strategi Kode Unik (Unique Amount)
+
 1. Harga dasar order: `base_amount` (mis. `18000`).
-2. Sistem memilih kode unik acak atau berurutan yang **belum aktif** pada rentang tertentu, misalnya `1`–`999` (mis. `245`).
-3. Nominal yang harus dibayar pelanggan: `expected_amount = 18245`.
-4. Simpan `expected_amount`, `status = PENDING`, dan `expires_at` (mis. 15–30 menit).
-
-### Aturan Pencocokan di Backend
-- Cari order dengan syarat:
-  - `expected_amount == payload.amount`
-  - `status == 'PENDING'`
-  - `expires_at > NOW()`
-- Gunakan **UNIQUE partial index** di PostgreSQL (jika didukung), misalnya:
-  ```sql
-  CREATE UNIQUE INDEX uniq_active_amount
-  ON orders (expected_amount)
-  WHERE status = 'PENDING';
-  ```
-- Jika tidak ada order cocok, **tetap simpan** log event ke tabel audit (`unmatched_notifications`) untuk rekonsiliasi manual, lalu kembalikan `200 OK` agar aplikasi tidak terus melakukan retry.
-
-### Tips Operasional
-- Batasi jendela kadaluarsa (`15`–`30` menit) agar pool kode unik tidak cepat habis.
-- Untuk trafik tinggi (> ratusan transaksi bersamaan per 15 menit), perluas rentang kode unik (mis. `1`–`2999`) atau pertimbangkan **QRIS Dinamis** resmi dari PJP/bank.
+2. Tambahkan kode unik aktif (`1`–`999`, mis. `245`) → `expected_amount = 18245`.
+3. Pasang partial unique index pada PostgreSQL:
+   ```sql
+   CREATE UNIQUE INDEX uniq_active_amount
+   ON orders (expected_amount)
+   WHERE status = 'PENDING';
+   ```
+4. Batasi masa berlaku order (`15`–`30` menit) dan catat notifikasi tanpa order cocok ke tabel audit `unmatched_notifications`.
 
 ---
 
-## 5. Konfigurasi Multi-Package Merchant
+## 6. Konfigurasi Multi-Package Merchant
 
-Package name dapat diatur melalui UI aplikasi (pisahkan dengan koma tanpa spasi berlebih).
-
-- **Default:** `com.gojek.resto,com.gojek.gobiz`
-- Contoh lain yang sering digunakan *(verifikasi ulang package name terbaru di perangkat Anda karena developer dapat mengubahnya)*:
-  - Gojek Merchant / GoBiz: `com.gojek.resto`, `com.gojek.gobiz`
-  - DANA Bisnis: verifikasi via `adb shell pm list packages | grep -i dana`
-  - Shopee Partner: verifikasi via `adb shell pm list packages | grep -i shopee`
-
----
-
-## 6. Kode Status HTTP & Retry
-
-| Status | Arti | Perilaku yang Disarankan |
-| :--- | :--- | :--- |
-| `200 OK` | Diterima (baru, duplikat yang diabaikan, `is_test`, atau *unmatched* yang dicatat) | Hentikan retry |
-| `400 Bad Request` | Payload JSON tidak valid atau nominal tidak valid | Hentikan retry, catat ke log lokal |
-| `401 Unauthorized` | Header `X-Listener-Secret` hilang atau tidak cocok | Hentikan retry, periksa konfigurasi secret |
-| `429 Too Many Requests` | Rate limit terlampaui | Retry dengan *exponential backoff* |
-| `5xx Server Error` | Gangguan sementara backend / database | Retry dengan *exponential backoff* |
-
----
-
-## 7. Pengujian dengan cURL
-
+Atur di UI aplikasi (dipisahkan koma). Default: `com.gojek.resto,com.gojek.gobiz`.
+Untuk memeriksa package name aplikasi merchant di perangkat:
 ```bash
-curl -X POST https://domain-anda.com/api/listener/payment-notification \
-  -H "Content-Type: application/json" \
-  -H "X-Listener-Secret: GANTI_DENGAN_SECRET_ANDA" \
-  -d '{
-    "event_hash": "test-hash-0001",
-    "package_name": "com.gojek.gobiz",
-    "title": "Pembayaran QRIS diterima",
-    "text": "Test pembayaran sebesar Rp 18.245",
-    "amount": 18245,
-    "currency": "IDR",
-    "notification_time": 1766368800000,
-    "is_test": true
-  }'
+adb shell pm list packages | grep -iE "gojek|dana|shopee|merchant|qris"
 ```
 
 ---
 
-## 8. Troubleshooting
+## 7. Kode Status HTTP & Perilaku Retry WorkManager
 
-### Notifikasi tidak terbaca sama sekali
-1. Pastikan izin **Akses Notifikasi (Notification Access)** untuk QRIStener aktif di pengaturan Android.
-2. Pada Android 13+, jika APK di-install lewat sideload (*outside Play Store*), buka **App Info → ikon titik tiga → Allow restricted settings** sebelum mengaktifkan Notification Access.
-3. Cek apakah aplikasi merchant menampilkan notifikasi pada *notification shade* (bukan hanya *in-app toast*).
-4. Pastikan mode **Do Not Disturb (DND)** tidak membisukan/menyembunyikan notifikasi merchant.
-
-### Aplikasi berhenti sendiri di latar belakang (MIUI / HyperOS / ColorOS / OneUI)
-- Matikan **Battery Optimization** (*Unrestricted* / *No restrictions*).
-- Aktifkan **Autostart** (MIUI/HyperOS/ColorOS/FuntouchOS).
-- Kunci (*Lock*) aplikasi QRIStener di tampilan *Recent Apps*.
-
-### *Test Koneksi* gagal
-- Pastikan backend memakai HTTPS dengan sertifikat TLS valid (Android 9+ memblokir HTTP cleartext secara default).
-- Periksa kecocokan `X-Listener-Secret` (waspadai spasi/newline tak terlihat saat copy-paste).
-- Cek firewall, WAF, atau reverse proxy (Nginx/Cloudflare) yang mungkin memblokir custom header atau user-agent tertentu.
-
-### Nominal salah terbaca
-- Lihat **log lokal (30 notifikasi terakhir)** untuk menangkap teks asli notifikasi.
-- Pastikan regex parsing tidak mengambil tanggal, jam, ID transaksi, atau nominal desimal `,00` sebagai bagian dari angka utama.
+| Status / Kondisi | Perilaku QRIStener |
+| :--- | :--- |
+| `200–299` | Sukses, hentikan retry dan catat ringkasan ke log |
+| `429`, `500–599`, atau `IOException` | Retry otomatis (*exponential backoff* mulai 15 detik, maks 8 percobaan) |
+| `400`, `401`, `403`, `404` | Gagal permanen (tidak retry) dan tampilkan pesan kesalahan jelas di log |
 
 ---
 
-## 9. Keamanan, Privasi (UU PDP) & Batasan
+## 8. Pengujian dengan cURL
 
-- **Perangkat khusus:** Disarankan menjalankan QRIStener di HP khusus kasir/merchant agar aplikasi tidak memiliki akses notifikasi pribadi (OTP, chat, email).
-- **Minimisasi data (UU PDP):** Jangan menyimpan teks mentah notifikasi (yang dapat berisi nama pengirim) lebih lama dari kebutuhan rekonsiliasi. Terapkan *retention policy* atau masking.
-- **Kepatuhan ToS Merchant:** Penggunaan pembaca notifikasi pihak ketiga dapat dibatasi oleh syarat layanan (ToS) penyedia merchant. Gunakan atas risiko sendiri.
-- **Lisensi:** Disarankan menggunakan **MIT License** dengan klausul *AS IS* dan *NO WARRANTY*.
+```bash
+SECRET="GANTI_DENGAN_SECRET_ANDA"
+TS=$(date +%s)
+BODY='{"event_hash":"test-hash-0001","package_name":"com.gojek.gobiz","app_name":"GoBiz","title":"Pembayaran QRIS diterima","text":"Test pembayaran sebesar Rp 18.245","amount":18245,"currency":"IDR","notification_time":1766368800000,"received_at":"2025-12-22T02:00:00Z","is_test":true}'
+SIG=$(printf "%s.%s" "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $2}')
+
+curl -X POST https://domain-anda.com/api/listener/payment-notification \
+  -H "Content-Type: application/json" \
+  -H "X-Listener-Secret: $SECRET" \
+  -H "X-Listener-Timestamp: $TS" \
+  -H "X-Listener-Signature: $SIG" \
+  -d "$BODY"
+```
+
+---
+
+## 9. Troubleshooting (Termasuk Android Jadul & Android 13–15)
+
+### Notifikasi tidak terbaca
+1. Pastikan **Izin Akses Notifikasi** berstatus **AKTIF** dan **Koneksi Service** berstatus **TERHUBUNG**.
+2. Pada **Android 13–15 (sideload APK)**, buka **Info Aplikasi → titik tiga → Allow restricted settings** sebelum mengaktifkan Notification Access.
+3. Jika aplikasi merchant menampilkan nominal tanpa kata kunci pembayaran (mis. format kustom), nonaktifkan sementara **Filter Ketat Pembayaran Masuk** sambil memantau log.
+
+### Service berhenti di HP Android lama / MIUI / HyperOS / ColorOS
+- Matikan **Battery Optimization** (*Tidak dibatasi*) melalui tombol **Atur Baterai** (Android 6.0+).
+- Aktifkan **Autostart** di pengaturan OEM dan kunci aplikasi di *Recent Apps*.
+- Aktifkan **Mode Kasir 24/7 (Notifikasi Persisten)** di UI QRIStener.
+
+### *Test Koneksi* gagal
+- Pada build **release**, URL **wajib `https://`** dengan sertifikat TLS valid. HTTP lokal hanya diizinkan pada build **debug**.
+- Pastikan server mengembalikan `200 OK` pada `GET /api/listener/ping` dan menerima header `X-Listener-Secret`, `X-Listener-Timestamp`, serta `X-Listener-Signature`.
+
+---
+
+## 10. Keamanan, Privasi (UU PDP) & Batasan
+
+- Gunakan ponsel khusus kasir/merchant agar aplikasi tidak mengakses notifikasi pribadi (OTP, chat, email).
+- Terapkan retensi singkat atau masking pada teks mentah notifikasi di backend sesuai prinsip minimisasi UU PDP.
+- Build release mengaktifkan `isMinifyEnabled = true`, `isShrinkResources = true`, `usesCleartextTraffic="false"`, serta pengecualian `SharedPreferences` dari cloud backup & device transfer.

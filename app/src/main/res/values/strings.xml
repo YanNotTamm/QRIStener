@@ -2,4 +2,10 @@
 <resources>
     <string name="app_name">QRIStener</string>
     <string name="service_label">QRIStener QRIS Payment Listener</string>
+    <string name="app_subtitle">Pembaca notifikasi pembayaran QRIS multi-merchant (GoBiz, DANA Bisnis, Shopee Partner) dengan antrean retry otomatis.</string>
+    <string name="keep_alive_channel_name">Mode Kasir 24/7</string>
+    <string name="keep_alive_channel_desc">Menjaga listener pembayaran tetap aktif di perangkat kasir</string>
+    <string name="keep_alive_title">QRIStener aktif</string>
+    <string name="keep_alive_text">Memantau notifikasi pembayaran QRIS masuk</string>
+    <string name="restricted_settings_hint">Android 13+: Jika tombol Akses Notifikasi terkunci abu-abu saat sideload APK, buka Info Aplikasi → titik tiga kanan atas → Izinkan setelan terbatas (Allow restricted settings).</string>
 </resources>

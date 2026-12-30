@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Top-left QR finder square -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M28,28h20v20h-20z M33,33h10v10h-10z"
+        android:fillType="evenOdd" />
+    <!-- Top-right QR finder square -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M60,28h20v20h-20z M65,33h10v10h-10z"
+        android:fillType="evenOdd" />
+    <!-- Bottom-left QR finder square -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M28,60h20v20h-20z M33,65h10v10h-10z"
+        android:fillType="evenOdd" />
+    <!-- Bottom-right signal/check mark representing payment listener -->
+    <path
+        android:fillColor="#99F6E4"
+        android:pathData="M60,60h8v8h-8z M72,60h8v8h-8z M60,72h8v8h-8z M72,72h8v8h-8z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M36,36h4v4h-4z M68,36h4v4h-4z M36,68h4v4h-4z" />
+    <!-- Center subtle pulse bar -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M52,32h4v44h-4z" />
+</vector>
